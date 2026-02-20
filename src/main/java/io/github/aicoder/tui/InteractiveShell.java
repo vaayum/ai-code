@@ -12,6 +12,7 @@ import io.github.aicoder.tools.BuildTools;
 import io.github.aicoder.tools.FileTools;
 import io.github.aicoder.tools.GitTools;
 import io.github.aicoder.tools.SearchTools;
+import io.github.aicoder.tools.AstTools;
 import org.jline.reader.*;
 import org.jline.reader.impl.DefaultParser;
 import org.jline.reader.impl.history.DefaultHistory;
@@ -83,9 +84,14 @@ public class InteractiveShell {
             BuildTools buildTools = new BuildTools(projectRoot);
             GitTools gitTools = new GitTools(projectRoot);
 
+            // Wire interactive diff approval
+            PermissionGate permissionGate = new PermissionGate(true, reader);
+            fileTools.setPermissionGate(permissionGate);
+
             dev.langchain4j.model.embedding.EmbeddingModel embeddingModel = new dev.langchain4j.model.embedding.onnx.allminilml6v2.AllMiniLmL6V2EmbeddingModel();
             CodebaseIngestor ingestor = new CodebaseIngestor(projectRoot, embeddingModel);
             SearchTools searchTools = new SearchTools(ingestor);
+            AstTools astTools = new AstTools(projectRoot);
 
             try {
                 ingestor.ingest();
@@ -104,7 +110,7 @@ public class InteractiveShell {
             AiCoderAgent agent = AiServices.builder(AiCoderAgent.class)
                     .chatLanguageModel(chatModel)
                     .chatMemory(MessageWindowChatMemory.withMaxMessages(20))
-                    .tools(fileTools, buildTools, gitTools, searchTools, memory)
+                    .tools(fileTools, buildTools, gitTools, searchTools, astTools, memory)
                     .build();
 
             System.out.println();

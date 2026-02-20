@@ -79,4 +79,39 @@ public class PermissionGate {
     public boolean isInteractive() {
         return interactive;
     }
+
+    /**
+     * Request permission to modify a file, showing a colored unified diff.
+     * Used by FileTools.updateFile to show the user exactly what will change.
+     */
+    public boolean requestPermissionWithDiff(String action, String filePath,
+            String oldContent, String newContent) {
+        if (!interactive || autoApprove) {
+            return true;
+        }
+
+        System.out.println();
+        TerminalRenderer.status(TerminalRenderer.ICON_WARN,
+                TerminalRenderer.YELLOW + TerminalRenderer.BOLD + action + TerminalRenderer.RESET);
+
+        // Show the unified diff
+        TerminalRenderer.renderUnifiedDiff(filePath, oldContent, newContent);
+
+        try {
+            String response = lineReader.readLine(
+                    TerminalRenderer.YELLOW + "  Allow? " +
+                            TerminalRenderer.DIM + "[y/n/a(ll)]" +
+                            TerminalRenderer.RESET + " > ");
+
+            String answer = response.trim().toLowerCase();
+            if (answer.equals("a") || answer.equals("all")) {
+                autoApprove = true;
+                TerminalRenderer.success("Auto-approving all subsequent changes.");
+                return true;
+            }
+            return answer.equals("y") || answer.equals("yes");
+        } catch (Exception e) {
+            return false;
+        }
+    }
 }

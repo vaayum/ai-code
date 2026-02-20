@@ -11,6 +11,7 @@ import io.github.aicoder.tools.BuildTools;
 import io.github.aicoder.tools.FileTools;
 import io.github.aicoder.tools.GitTools;
 import io.github.aicoder.tools.SearchTools;
+import io.github.aicoder.tools.AstTools;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -36,6 +37,7 @@ public class AgentOrchestrator {
     private final BuildTools buildTools;
     private final GitTools gitTools;
     private final SearchTools searchTools;
+    private final AstTools astTools;
 
     public AgentOrchestrator(Path projectRoot, String modelProvider,
             AiCoderConfig config, int maxRetries, boolean dryRun) {
@@ -53,6 +55,7 @@ public class AgentOrchestrator {
         dev.langchain4j.model.embedding.EmbeddingModel embeddingModel = new dev.langchain4j.model.embedding.onnx.allminilml6v2.AllMiniLmL6V2EmbeddingModel();
         CodebaseIngestor ingestor = new CodebaseIngestor(projectRoot, embeddingModel);
         this.searchTools = new SearchTools(ingestor);
+        this.astTools = new AstTools(projectRoot);
     }
 
     /**
@@ -102,7 +105,7 @@ public class AgentOrchestrator {
         AiCoderAgent agent = AiServices.builder(AiCoderAgent.class)
                 .chatLanguageModel(chatModel)
                 .chatMemory(MessageWindowChatMemory.withMaxMessages(15))
-                .tools(fileTools, buildTools, gitTools, searchTools, memory)
+                .tools(fileTools, buildTools, gitTools, searchTools, astTools, memory)
                 .build();
 
         // Step 5: Execute with retry loop

@@ -2,6 +2,7 @@ package io.github.aicoder.tools;
 
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
+import io.github.aicoder.tui.PermissionGate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -18,6 +19,7 @@ public class FileTools {
     private static final Logger log = LoggerFactory.getLogger(FileTools.class);
     private final Path projectRoot;
     private final boolean dryRun;
+    private PermissionGate permissionGate;
 
     public FileTools(Path projectRoot) {
         this(projectRoot, false);
@@ -26,6 +28,11 @@ public class FileTools {
     public FileTools(Path projectRoot, boolean dryRun) {
         this.projectRoot = projectRoot;
         this.dryRun = dryRun;
+    }
+
+    /** Set the permission gate for interactive diff approval. */
+    public void setPermissionGate(PermissionGate gate) {
+        this.permissionGate = gate;
     }
 
     @Tool("Read the complete contents of a file. Returns the file content with line numbers.")
@@ -70,6 +77,15 @@ public class FileTools {
 
         if (dryRun) {
             return "DRY-RUN: Would create file " + filePath + " (" + content.length() + " chars)";
+        }
+
+        // Show diff and get approval in interactive mode
+        if (permissionGate != null && permissionGate.isInteractive()) {
+            boolean approved = permissionGate.requestPermissionWithDiff(
+                    "Create new file: " + filePath, filePath, "", content);
+            if (!approved) {
+                return "DENIED: User declined file creation for " + filePath;
+            }
         }
 
         try {
@@ -124,6 +140,16 @@ public class FileTools {
             }
 
             String updatedContent = currentContent.replace(searchBlock, replaceBlock);
+
+            // Show diff and get approval in interactive mode
+            if (permissionGate != null && permissionGate.isInteractive()) {
+                boolean approved = permissionGate.requestPermissionWithDiff(
+                        "Update file: " + filePath, filePath, currentContent, updatedContent);
+                if (!approved) {
+                    return "DENIED: User declined the update to " + filePath;
+                }
+            }
+
             Files.writeString(resolved, updatedContent);
             log.info("Updated file: {} (replaced {} → {} chars)", filePath,
                     searchBlock.length(), replaceBlock.length());

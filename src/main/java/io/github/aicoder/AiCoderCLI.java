@@ -120,6 +120,13 @@ public class AiCoderCLI implements Callable<Integer> {
     }
 
     public static void main(String[] args) {
+        // Redirect all internal SLF4J logs to file for clean terminal output
+        String logDir = System.getProperty("user.dir") + "/.aicoder";
+        new java.io.File(logDir).mkdirs();
+        System.setProperty("org.slf4j.simpleLogger.logFile", logDir + "/session.log");
+        System.setProperty("org.slf4j.simpleLogger.showDateTime", "true");
+        System.setProperty("org.slf4j.simpleLogger.dateTimeFormat", "HH:mm:ss");
+
         int exitCode = new CommandLine(new AiCoderCLI()).execute(args);
         System.exit(exitCode);
     }

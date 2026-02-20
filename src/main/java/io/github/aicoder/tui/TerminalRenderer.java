@@ -137,6 +137,104 @@ public class TerminalRenderer {
         return BOLD + GREEN + " > " + RESET;
     }
 
+    /**
+     * Render a unified diff between old and new content with colored output.
+     * Shows context lines, red deletions, green additions, with line numbers.
+     */
+    public static void renderUnifiedDiff(String filePath, String oldContent, String newContent) {
+        System.out.println();
+        System.out.println(" " + BOLD + "─── Diff: " + CYAN + filePath + RESET + BOLD + " ───" + RESET);
+
+        String[] oldLines = oldContent.split("\n", -1);
+        String[] newLines = newContent.split("\n", -1);
+
+        int contextRadius = 3;
+        int removals = 0, additions = 0;
+
+        // First pass: mark changed regions using LCS-style comparison
+        // Simple approach: find matching/changed lines
+        int[][] dp = new int[oldLines.length + 1][newLines.length + 1];
+        for (int i = 1; i <= oldLines.length; i++) {
+            for (int j = 1; j <= newLines.length; j++) {
+                if (oldLines[i - 1].equals(newLines[j - 1])) {
+                    dp[i][j] = dp[i - 1][j - 1] + 1;
+                } else {
+                    dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
+                }
+            }
+        }
+
+        // Backtrack to find the diff
+        java.util.List<String> diffLines = new java.util.ArrayList<>();
+        int i = oldLines.length, j = newLines.length;
+        java.util.ArrayDeque<String> stack = new java.util.ArrayDeque<>();
+
+        while (i > 0 || j > 0) {
+            if (i > 0 && j > 0 && oldLines[i - 1].equals(newLines[j - 1])) {
+                stack.push(" " + oldLines[i - 1]);
+                i--;
+                j--;
+            } else if (j > 0 && (i == 0 || dp[i][j - 1] >= dp[i - 1][j])) {
+                stack.push("+" + newLines[j - 1]);
+                additions++;
+                j--;
+            } else {
+                stack.push("-" + oldLines[i - 1]);
+                removals++;
+                i--;
+            }
+        }
+
+        // Convert stack to list
+        while (!stack.isEmpty()) {
+            diffLines.add(stack.pop());
+        }
+
+        // Print with context collapsing (skip unchanged regions > 2*contextRadius)
+        int lastPrinted = -1;
+        for (int idx = 0; idx < diffLines.size(); idx++) {
+            String line = diffLines.get(idx);
+            boolean isChange = line.startsWith("+") || line.startsWith("-");
+
+            if (isChange) {
+                // Print context before if gap
+                int contextStart = Math.max(lastPrinted + 1, idx - contextRadius);
+                if (contextStart > lastPrinted + 1 && lastPrinted >= 0) {
+                    System.out.println("   " + DIM + "  ···" + RESET);
+                }
+                for (int c = contextStart; c < idx; c++) {
+                    if (diffLines.get(c).startsWith(" ")) {
+                        System.out.println("   " + DIM + diffLines.get(c) + RESET);
+                    }
+                }
+
+                // Print the change
+                if (line.startsWith("+")) {
+                    System.out.println("   " + GREEN + BOLD + "+" + RESET + GREEN + line.substring(1) + RESET);
+                } else {
+                    System.out.println("   " + RED + BOLD + "-" + RESET + RED + line.substring(1) + RESET);
+                }
+                lastPrinted = idx;
+
+                // Print trailing context
+                int contextEnd = Math.min(diffLines.size(), idx + contextRadius + 1);
+                for (int c = idx + 1; c < contextEnd; c++) {
+                    if (diffLines.get(c).startsWith(" ")) {
+                        System.out.println("   " + DIM + diffLines.get(c) + RESET);
+                        lastPrinted = c;
+                    } else {
+                        break; // next change, will be printed in main loop
+                    }
+                }
+            }
+        }
+
+        System.out.println();
+        System.out.println(" " + DIM + "  " + GREEN + "+" + additions + " additions" + RESET
+                + DIM + "  " + RED + "-" + removals + " removals" + RESET);
+        System.out.println();
+    }
+
     private static String padTo(String s, int width) {
         int pad = width - s.length();
         return pad > 0 ? " ".repeat(pad) : "";
