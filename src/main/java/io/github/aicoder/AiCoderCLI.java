@@ -1,6 +1,7 @@
 package io.github.aicoder;
 
 import io.github.aicoder.agent.AgentOrchestrator;
+import io.github.aicoder.agent.MultiAgentOrchestrator;
 import io.github.aicoder.config.AiCoderConfig;
 import io.github.aicoder.tui.InteractiveShell;
 import picocli.CommandLine;
@@ -9,6 +10,8 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Callable;
 
 @Command(name = "ai-code", mixinStandardHelpOptions = true, version = "ai-code 1.0", description = "AI-Code: Autonomous Headless Coding Agent", header = {
@@ -51,8 +54,24 @@ public class AiCoderCLI implements Callable<Integer> {
     @Option(names = { "--since" }, description = "Diff-based audit: compare against branch/commit (e.g. main, HEAD~3)")
     private String sinceRef;
 
-    @Option(names = { "--files" }, description = "Comma-separated list of files to audit", split = ",")
-    private String[] files;
+    @Option(names = { "-s",
+            "--spec" }, description = "Path to a design/spec document (.md, .txt, .pdf) to guide the agent")
+    private Path specFile;
+
+    @Option(names = { "-f",
+            "--files" }, description = "Comma-separated files to pin to context (bypasses RAG)", split = ",")
+    private List<Path> pinnedFiles;
+
+    @Option(names = { "--mcp" }, description = "Path to mcp.json config (default: auto-discover .aicoder/mcp.json)")
+    private Path mcpConfig;
+
+    @Option(names = {
+            "--agents" }, description = "Enable multi-agent mode (Planner + Coder + Reviewer + Tester)", defaultValue = "false")
+    private boolean multiAgentMode;
+
+    @Option(names = {
+            "--parallel" }, description = "Max parallel sub-agents in multi-agent mode (default: 3)", defaultValue = "3")
+    private int parallelAgents;
 
     @Override
     public Integer call() throws Exception {
@@ -68,10 +87,32 @@ public class AiCoderCLI implements Callable<Integer> {
             config = AiCoderConfig.load(configPath);
         }
 
-        // No mode = interactive mode
-        if (mode == null) {
+        // No mode + no --agents = interactive mode
+        if (mode == null && !multiAgentMode) {
             InteractiveShell shell = new InteractiveShell(resolvedDir, model, config);
             shell.run();
+            return 0;
+        }
+
+        // --agents mode: accepts free-form instruction without a mode keyword
+        if (multiAgentMode) {
+            String agentInstruction = instruction != null ? instruction : mode;
+            if (agentInstruction == null || agentInstruction.isBlank()) {
+                System.err.println("❌ Instruction is required in --agents mode.");
+                System.err.println("   Usage: aicoder --agents \"<task description>\"");
+                return 1;
+            }
+            System.out.println("╔══════════════════════════════════════════╗");
+            System.out.println("║   AI-Code  Multi-Agent Mode  Booting...  ║");
+            System.out.println("╠══════════════════════════════════════════╣");
+            System.out.printf("║  Agents:    %-28s║%n", "Planner+Coder+Reviewer+Tester");
+            System.out.printf("║  Parallel:  %-28s║%n", parallelAgents + " max concurrent");
+            System.out.printf("║  Model:     %-28s║%n", model);
+            System.out.printf("║  Target:    %-28s║%n", truncate(resolvedDir.toString(), 28));
+            System.out.println("╚══════════════════════════════════════════╝");
+            System.out.println();
+            new MultiAgentOrchestrator(resolvedDir, model, config, dryRun, parallelAgents)
+                    .execute(agentInstruction);
             return 0;
         }
 
@@ -98,13 +139,28 @@ public class AiCoderCLI implements Callable<Integer> {
         System.out.println("║  Retries:   " + padRight(String.valueOf(maxRetries), 28) + "║");
         System.out.println("║  Dry-Run:   " + padRight(String.valueOf(dryRun), 28) + "║");
         System.out.println("║  Since:     " + padRight(sinceRef != null ? sinceRef : "(auto)", 28) + "║");
-        System.out.println("║  Files:     " + padRight(files != null ? files.length + " file(s)" : "(auto)", 28) + "║");
+        System.out.println(
+                "║  Spec:      " + padRight(specFile != null ? specFile.getFileName().toString() : "(none)", 28) + "║");
+        System.out.println("║  Pinned:    "
+                + padRight(pinnedFiles != null ? pinnedFiles.size() + " file(s)" : "(auto-RAG)", 28) + "║");
+        System.out.println("║  MCP:       "
+                + padRight(mcpConfig != null ? mcpConfig.getFileName().toString() : "(auto-discover)", 28) + "║");
         System.out.println("╚══════════════════════════════════════════╝");
         System.out.println();
 
-        // Create and run the orchestrator
-        AgentOrchestrator orchestrator = new AgentOrchestrator(resolvedDir, model, config, maxRetries, dryRun);
-        orchestrator.execute(mode, instruction, sinceRef, files);
+        // Resolve pinned file paths to strings for orchestrator
+        String[] pinnedFileStrings = null;
+        if (pinnedFiles != null && !pinnedFiles.isEmpty()) {
+            pinnedFileStrings = pinnedFiles.stream()
+                    .map(p -> p.toAbsolutePath().normalize().toString())
+                    .toArray(String[]::new);
+        }
+
+        // Create and run the orchestrator (pass mcpConfig path — null = auto-discover)
+        Path resolvedMcpConfig = mcpConfig != null ? mcpConfig.toAbsolutePath().normalize() : null;
+        AgentOrchestrator orchestrator = new AgentOrchestrator(
+                resolvedDir, model, config, maxRetries, dryRun, resolvedMcpConfig);
+        orchestrator.execute(mode, instruction, sinceRef, pinnedFileStrings, specFile);
 
         return 0;
     }

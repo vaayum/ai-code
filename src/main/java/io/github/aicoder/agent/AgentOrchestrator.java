@@ -1,10 +1,12 @@
 package io.github.aicoder.agent;
 
+import dev.langchain4j.mcp.McpToolProvider;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.service.AiServices;
 import io.github.aicoder.config.AiCoderConfig;
 import io.github.aicoder.config.LlmProviderFactory;
+import io.github.aicoder.config.McpServerLoader;
 import io.github.aicoder.core.AgentMemory;
 import io.github.aicoder.core.CodebaseIngestor;
 import io.github.aicoder.tools.BuildTools;
@@ -32,6 +34,7 @@ public class AgentOrchestrator {
     private final AiCoderConfig config;
     private final int maxRetries;
     private final boolean dryRun;
+    private final Path mcpConfigPath; // null = auto-discover .aicoder/mcp.json
 
     private final FileTools fileTools;
     private final BuildTools buildTools;
@@ -41,11 +44,17 @@ public class AgentOrchestrator {
 
     public AgentOrchestrator(Path projectRoot, String modelProvider,
             AiCoderConfig config, int maxRetries, boolean dryRun) {
+        this(projectRoot, modelProvider, config, maxRetries, dryRun, null);
+    }
+
+    public AgentOrchestrator(Path projectRoot, String modelProvider,
+            AiCoderConfig config, int maxRetries, boolean dryRun, Path mcpConfigPath) {
         this.projectRoot = projectRoot;
         this.modelProvider = config != null ? config.getProvider() : modelProvider;
         this.config = config;
         this.maxRetries = config != null ? config.getMaxRetries() : maxRetries;
         this.dryRun = dryRun;
+        this.mcpConfigPath = mcpConfigPath;
 
         this.fileTools = new FileTools(projectRoot, dryRun);
         this.buildTools = new BuildTools(projectRoot);
@@ -60,11 +69,12 @@ public class AgentOrchestrator {
 
     /**
      * Execute a task with build-retry loop.
-     * 
+     *
      * @param sinceRef optional git reference for diff-based audit
-     * @param files    optional explicit file list (highest priority)
+     * @param files    optional explicit file list to pin (highest priority)
+     * @param specFile optional path to a design document (MD/PDF Blueprint)
      */
-    public void execute(String mode, String instruction, String sinceRef, String[] files) {
+    public void execute(String mode, String instruction, String sinceRef, String[] files, Path specFile) {
         log.info("=== AI-Code Agent ===");
         log.info("Mode: {}", mode);
         log.info("Target: {}", projectRoot);
@@ -72,6 +82,42 @@ public class AgentOrchestrator {
 
         // Step 0: Load agent memory
         AgentMemory memory = AgentMemory.load(projectRoot);
+
+        // Step 0a: Load spec/blueprint if provided
+        if (specFile != null) {
+            try {
+                String blueprint = searchTools.getIngestor().loadSpecDocument(specFile.toAbsolutePath().normalize());
+                memory.setBlueprint(blueprint);
+                System.out.printf("📋 Blueprint loaded: %s (%,d chars)%n%n",
+                        specFile.getFileName(), blueprint.length());
+            } catch (IOException e) {
+                System.err.println("⚠️  Could not load spec file: " + e.getMessage());
+            }
+        }
+
+        // Step 0b: Pin explicit files into working memory
+        if (files != null && files.length > 0) {
+            System.out.println("📌 Pinning " + files.length + " file(s) to working memory:");
+            for (String filePath : files) {
+                Path resolved = toAbsolute(filePath);
+                if (java.nio.file.Files.exists(resolved)) {
+                    try {
+                        String content = java.nio.file.Files.readString(resolved);
+                        String relPath = projectRoot.relativize(resolved).toString();
+                        memory.pinFile(relPath, content);
+                        System.out.printf("   ✓ %s (%,d chars)%n", relPath, content.length());
+                    } catch (IOException e) {
+                        System.err.println("   ✗ Could not read: " + filePath);
+                    }
+                } else {
+                    System.err.println("   ✗ Not found: " + filePath);
+                }
+            }
+            // ~128k token context limit for DeepSeek
+            memory.warnIfContextOverflow(100_000);
+            System.out.println();
+        }
+
         String memoryContext = memory.toPromptContext();
 
         // Step 1: Resolve context (priority: --files > --since > auto-detect > full)
@@ -101,12 +147,23 @@ public class AgentOrchestrator {
         // Step 3: Create the LLM client
         ChatLanguageModel chatModel = LlmProviderFactory.create(modelProvider, config);
 
-        // Step 4: Create AI Service
-        AiCoderAgent agent = AiServices.builder(AiCoderAgent.class)
+        // Step 3b: Load MCP tool provider (if any servers configured)
+        McpServerLoader mcpLoader = new McpServerLoader(projectRoot);
+        McpToolProvider mcpToolProvider = (mcpConfigPath != null)
+                ? mcpLoader.loadFrom(mcpConfigPath)
+                : mcpLoader.loadDefault();
+
+        // Step 4: Create AI Service — wire built-in tools + dynamic MCP tools
+        var builder = AiServices.builder(AiCoderAgent.class)
                 .chatLanguageModel(chatModel)
                 .chatMemory(MessageWindowChatMemory.withMaxMessages(15))
-                .tools(fileTools, buildTools, gitTools, searchTools, astTools, memory)
-                .build();
+                .tools(fileTools, buildTools, gitTools, searchTools, astTools, memory);
+
+        if (mcpToolProvider != null) {
+            builder.toolProvider(mcpToolProvider);
+        }
+
+        AiCoderAgent agent = builder.build();
 
         // Step 5: Execute with retry loop
         System.out.println("🤖 Agent is working on your task...\n");
@@ -307,5 +364,13 @@ public class AgentOrchestrator {
             log.warn("Could not build file summary: {}", e.getMessage());
         }
         return sb.toString();
+    }
+
+    /**
+     * Resolve a file path as absolute, or relative to projectRoot if not absolute.
+     */
+    private Path toAbsolute(String filePath) {
+        Path p = Path.of(filePath);
+        return p.isAbsolute() ? p.normalize() : projectRoot.resolve(filePath).normalize();
     }
 }

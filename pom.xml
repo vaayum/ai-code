@@ -11,7 +11,7 @@
   <properties>
     <maven.compiler.source>17</maven.compiler.source>
     <maven.compiler.target>17</maven.compiler.target>
-    <langchain4j.version>0.35.0</langchain4j.version>
+    <langchain4j.version>1.0.0-beta3</langchain4j.version>
   </properties>
 
   <dependencies>
@@ -41,6 +41,16 @@
     <dependency>
         <groupId>dev.langchain4j</groupId>
         <artifactId>langchain4j-embeddings-all-minilm-l6-v2</artifactId>
+        <version>${langchain4j.version}</version>
+    </dependency>
+    <dependency>
+        <groupId>dev.langchain4j</groupId>
+        <artifactId>langchain4j-document-parser-apache-pdfbox</artifactId>
+        <version>${langchain4j.version}</version>
+    </dependency>
+    <dependency>
+        <groupId>dev.langchain4j</groupId>
+        <artifactId>langchain4j-mcp</artifactId>
         <version>${langchain4j.version}</version>
     </dependency>
 
