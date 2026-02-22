@@ -2,8 +2,14 @@ package io.github.aicoder;
 
 import io.github.aicoder.agent.AgentOrchestrator;
 import io.github.aicoder.agent.MultiAgentOrchestrator;
+import io.github.aicoder.agent.TestGeneratorAgent;
 import io.github.aicoder.config.AiCoderConfig;
+import io.github.aicoder.config.LlmProviderFactory;
+import io.github.aicoder.core.AgentMemory;
+import io.github.aicoder.core.CodebaseIngestor;
 import io.github.aicoder.tui.InteractiveShell;
+import dev.langchain4j.memory.chat.MessageWindowChatMemory;
+import dev.langchain4j.service.AiServices;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -73,6 +79,10 @@ public class AiCoderCLI implements Callable<Integer> {
             "--parallel" }, description = "Max parallel sub-agents in multi-agent mode (default: 3)", defaultValue = "3")
     private int parallelAgents;
 
+    @Option(names = { "--generate-tests",
+            "--gt" }, description = "Generate a full test suite for a class/file (e.g. FileTools.java)", defaultValue = "false")
+    private boolean generateTests;
+
     @Override
     public Integer call() throws Exception {
         Path resolvedDir = targetDir.toAbsolutePath().normalize();
@@ -87,10 +97,58 @@ public class AiCoderCLI implements Callable<Integer> {
             config = AiCoderConfig.load(configPath);
         }
 
-        // No mode + no --agents = interactive mode
-        if (mode == null && !multiAgentMode) {
+        // No mode + no --agents + no --generate-tests = interactive mode
+        if (mode == null && !multiAgentMode && !generateTests) {
             InteractiveShell shell = new InteractiveShell(resolvedDir, model, config);
             shell.run();
+            return 0;
+        }
+
+        // --generate-tests: spin up a TestGeneratorAgent
+        if (generateTests) {
+            String target = instruction != null ? instruction : mode;
+            if (target == null || target.isBlank()) {
+                System.err.println("❌ Specify the target class: --generate-tests \"FileTools.java\"");
+                return 1;
+            }
+            System.out.println("╔══════════════════════════════════════════╗");
+            System.out.println("║    Test Generation Agent  🧪              ║");
+            System.out.println("╠══════════════════════════════════════════╣");
+            System.out.printf("║  Target:    %-28s║%n", truncate(target, 28));
+            System.out.printf("║  Model:     %-28s║%n", model);
+            System.out.printf("║  Dir:       %-28s║%n", truncate(resolvedDir.toString(), 28));
+            System.out.println("╚══════════════════════════════════════════╝");
+            System.out.println();
+
+            AgentMemory memory = AgentMemory.load(resolvedDir);
+            dev.langchain4j.model.embedding.EmbeddingModel embModel = new dev.langchain4j.model.embedding.onnx.allminilml6v2.AllMiniLmL6V2EmbeddingModel();
+            CodebaseIngestor ingestor = new CodebaseIngestor(resolvedDir, embModel);
+
+            io.github.aicoder.tools.FileTools ft = new io.github.aicoder.tools.FileTools(resolvedDir, dryRun);
+            io.github.aicoder.tools.BuildTools bt = new io.github.aicoder.tools.BuildTools(resolvedDir);
+            io.github.aicoder.tools.GitTools gt = new io.github.aicoder.tools.GitTools(resolvedDir);
+            io.github.aicoder.tools.SearchTools st = new io.github.aicoder.tools.SearchTools(ingestor);
+
+            TestGeneratorAgent testAgent = AiServices.builder(TestGeneratorAgent.class)
+                    .chatLanguageModel(LlmProviderFactory.create(model, config))
+                    .chatMemory(MessageWindowChatMemory.withMaxMessages(15))
+                    .tools(ft, bt, gt, st, memory)
+                    .build();
+
+            String prompt = "Generate a comprehensive test suite for: " + target
+                    + "\nProject root: " + resolvedDir
+                    + "\nDiscover the test framework from existing test files first, then write the tests.";
+
+            System.out.println("🧪 Test Generator is working...");
+            System.out.println();
+            String result = testAgent.generate(prompt);
+            System.out.println();
+            System.out.println("═".repeat(60));
+            System.out.println("✅ Test Generation Complete:");
+            System.out.println("═".repeat(60));
+            System.out.println(result);
+            memory.addAction("GENERATE-TESTS: " + target);
+            memory.save();
             return 0;
         }
 
