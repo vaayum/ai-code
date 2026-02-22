@@ -1,9 +1,10 @@
 package io.github.aicoder.tui;
 
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
-import dev.langchain4j.model.chat.ChatLanguageModel;
+import dev.langchain4j.model.chat.StreamingChatLanguageModel;
 import dev.langchain4j.service.AiServices;
-import io.github.aicoder.agent.AiCoderAgent;
+import dev.langchain4j.service.TokenStream;
+import io.github.aicoder.agent.StreamingAiCoderAgent;
 import io.github.aicoder.config.AiCoderConfig;
 import io.github.aicoder.config.LlmProviderFactory;
 import io.github.aicoder.core.AgentMemory;
@@ -25,6 +26,9 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -100,15 +104,14 @@ public class InteractiveShell {
                 TerminalRenderer.error("Indexing failed: " + e.getMessage());
             }
 
-            // Create LLM
+            // Create streaming LLM — tokens printed live as generated
             TerminalRenderer.status(TerminalRenderer.ICON_AGENT,
-                    "Model: " + TerminalRenderer.BOLD + modelProvider + TerminalRenderer.RESET);
-            ChatLanguageModel chatModel = LlmProviderFactory.create(modelProvider, config);
+                    "Model: " + TerminalRenderer.BOLD + modelProvider + TerminalRenderer.RESET + " (streaming)");
+            StreamingChatLanguageModel streamingModel = LlmProviderFactory.createStreaming(modelProvider, config);
 
-            // Create AI Service — the @SystemMessage on AiCoderAgent handles all intent
-            // logic
-            AiCoderAgent agent = AiServices.builder(AiCoderAgent.class)
-                    .chatLanguageModel(chatModel)
+            // Create Streaming AI Service
+            StreamingAiCoderAgent agent = AiServices.builder(StreamingAiCoderAgent.class)
+                    .streamingChatLanguageModel(streamingModel)
                     .chatMemory(MessageWindowChatMemory.withMaxMessages(20))
                     .tools(fileTools, buildTools, gitTools, searchTools, astTools, memory)
                     .build();
@@ -160,20 +163,54 @@ public class InteractiveShell {
 
                 System.out.println();
 
-                // Execute — the LLM reads the @SystemMessage and decides what to do
+                // Execute with live token streaming
                 try {
-                    String response = agent.chat(prompt.toString());
-
-                    System.out.println();
                     TerminalRenderer.section("Agent Response");
                     System.out.println();
-                    TerminalRenderer.agentResponse(response);
-                    System.out.println();
 
-                    // Save action to memory
-                    memory.addAction(trimmed);
-                    memory.save();
-                    memoryContext = memory.toPromptContext();
+                    // Latch holds REPL until this response is fully received
+                    CountDownLatch latch = new CountDownLatch(1);
+                    AtomicReference<String> fullResponse = new AtomicReference<>("");
+                    AtomicReference<Throwable> agentError = new AtomicReference<>();
+
+                    TokenStream stream = agent.chat(prompt.toString());
+                    stream
+                            .onPartialResponse(token -> {
+                                // Print each token immediately — no newline, so they run together
+                                System.out.print(token);
+                                System.out.flush();
+                                fullResponse.set(fullResponse.get() + token);
+                            })
+                            .onToolExecuted(toolExecution -> {
+                                // Show a brief tool activity indicator between LLM calls
+                                System.out.println();
+                                TerminalRenderer.status("🔧", "Tool: " + TerminalRenderer.DIM
+                                        + toolExecution.request().name() + TerminalRenderer.RESET);
+                            })
+                            .onCompleteResponse(response -> {
+                                System.out.println(); // newline after last token
+                                latch.countDown();
+                            })
+                            .onError(err -> {
+                                agentError.set(err);
+                                latch.countDown();
+                            })
+                            .start();
+
+                    // Wait up to 3 minutes for the full response
+                    boolean finished = latch.await(180, TimeUnit.SECONDS);
+                    if (!finished) {
+                        TerminalRenderer.error("⏱️  Response timed out after 3 minutes.");
+                    } else if (agentError.get() != null) {
+                        TerminalRenderer.error("Agent error: " + agentError.get().getMessage());
+                        log.error("Agent streaming error", agentError.get());
+                    } else {
+                        System.out.println();
+                        // Save action to memory
+                        memory.addAction(trimmed);
+                        memory.save();
+                        memoryContext = memory.toPromptContext();
+                    }
 
                 } catch (Exception e) {
                     TerminalRenderer.error("Agent error: " + e.getMessage());
