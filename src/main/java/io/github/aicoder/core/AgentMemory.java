@@ -39,6 +39,12 @@ public class AgentMemory {
         public Map<String, String> keyFiles = new LinkedHashMap<>();
         public List<ActionEntry> recentActions = new ArrayList<>();
         public String lastAuditFindings = "";
+
+        // Phase 8: Blueprint & pinned context (session-only, not persisted)
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        public String blueprintContent = "";
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        public Map<String, String> pinnedFiles = new LinkedHashMap<>();
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -105,42 +111,90 @@ public class AgentMemory {
      * Format memory as context for injection into the agent prompt.
      */
     public String toPromptContext() {
-        if (data.projectSummary.isBlank() && data.conventions.isEmpty()
-                && data.recentActions.isEmpty() && data.lastAuditFindings.isBlank()) {
-            return "";
-        }
-
         StringBuilder sb = new StringBuilder();
-        sb.append("## Agent Memory (from previous sessions)\n");
 
-        if (!data.projectSummary.isBlank()) {
-            sb.append("**Project**: ").append(data.projectSummary).append("\n");
+        // ── Blueprint (highest priority) ───────────────────────────────────
+        if (data.blueprintContent != null && !data.blueprintContent.isBlank()) {
+            sb.append("## ⚑ Blueprint (MUST Follow — Do Not Deviate)\n");
+            sb.append("You are implementing a feature based on the following approved design document. ");
+            sb.append("All architectural decisions, class names, and API contracts are fixed:\n\n");
+            sb.append(data.blueprintContent).append("\n\n");
         }
 
-        if (!data.conventions.isEmpty()) {
-            sb.append("**Conventions**:\n");
-            data.conventions.forEach(c -> sb.append("- ").append(c).append("\n"));
+        // ── Pinned Working Memory ──────────────────────────────────────────
+        if (data.pinnedFiles != null && !data.pinnedFiles.isEmpty()) {
+            sb.append("## 📌 Pinned Files (Guaranteed Working Memory)\n");
+            sb.append("These files are explicitly scoped to this task. ");
+            sb.append("Always read and modify these files as part of your response:\n\n");
+            data.pinnedFiles.forEach((path, content) -> {
+                sb.append("### ").append(path).append("\n");
+                sb.append("```\n").append(content).append("\n```\n\n");
+            });
         }
 
-        if (!data.keyFiles.isEmpty()) {
-            sb.append("**Key files**:\n");
-            data.keyFiles
-                    .forEach((path, desc) -> sb.append("- `").append(path).append("`: ").append(desc).append("\n"));
-        }
+        // ── Persistent Memory (from past sessions) ─────────────────────────
+        if (!data.projectSummary.isBlank() || !data.conventions.isEmpty()
+                || !data.recentActions.isEmpty() || !data.lastAuditFindings.isBlank()) {
+            sb.append("## 🧠 Agent Memory (from previous sessions)\n");
 
-        if (!data.recentActions.isEmpty()) {
-            sb.append("**Recent actions**:\n");
-            // Show last 5 for prompt brevity
-            int start = Math.max(0, data.recentActions.size() - 5);
-            data.recentActions.subList(start, data.recentActions.size())
-                    .forEach(a -> sb.append("- [").append(a.timestamp).append("] ").append(a.action).append("\n"));
-        }
-
-        if (!data.lastAuditFindings.isBlank()) {
-            sb.append("**Last audit findings**: ").append(data.lastAuditFindings).append("\n");
+            if (!data.projectSummary.isBlank()) {
+                sb.append("**Project**: ").append(data.projectSummary).append("\n");
+            }
+            if (!data.conventions.isEmpty()) {
+                sb.append("**Conventions**:\n");
+                data.conventions.forEach(c -> sb.append("- ").append(c).append("\n"));
+            }
+            if (!data.keyFiles.isEmpty()) {
+                sb.append("**Key files**:\n");
+                data.keyFiles
+                        .forEach((path, desc) -> sb.append("- `").append(path).append("`: ").append(desc).append("\n"));
+            }
+            if (!data.recentActions.isEmpty()) {
+                sb.append("**Recent actions**:\n");
+                int start = Math.max(0, data.recentActions.size() - 5);
+                data.recentActions.subList(start, data.recentActions.size())
+                        .forEach(a -> sb.append("- [").append(a.timestamp).append("] ").append(a.action).append("\n"));
+            }
+            if (!data.lastAuditFindings.isBlank()) {
+                sb.append("**Last audit findings**: ").append(data.lastAuditFindings).append("\n");
+            }
         }
 
         return sb.toString();
+    }
+
+    // ── Blueprint & Pinned file setters (Phase 8) ─────────────────────────
+
+    /**
+     * Set the blueprint spec content (injected as immutable architectural rules).
+     */
+    public void setBlueprint(String blueprintContent) {
+        this.data.blueprintContent = blueprintContent;
+        log.info("Blueprint loaded: {} chars", blueprintContent.length());
+    }
+
+    /** Pin a file and its content to the working memory for this session. */
+    public void pinFile(String relativePath, String content) {
+        this.data.pinnedFiles.put(relativePath, content);
+        log.info("Pinned file: {}", relativePath);
+    }
+
+    /** Clear all pinned files. */
+    public void clearPinnedFiles() {
+        this.data.pinnedFiles.clear();
+    }
+
+    /** Warn if pinned content would overflow the LLM context window. */
+    public void warnIfContextOverflow(int approxContextLimit) {
+        int totalChars = data.blueprintContent.length()
+                + data.pinnedFiles.values().stream().mapToInt(String::length).sum();
+        int approxTokens = totalChars / 4; // ~4 chars/token
+        if (approxTokens > approxContextLimit) {
+            System.out.printf("⚠️  Pinned context is ~%,d tokens (limit ~%,d). "
+                    + "Consider narrowing --files scope.%n", approxTokens, approxContextLimit);
+        } else {
+            System.out.printf("📐 Pinned context: ~%,d tokens.%n", approxTokens);
+        }
     }
 
     /**

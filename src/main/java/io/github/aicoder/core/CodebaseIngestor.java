@@ -5,6 +5,10 @@ import com.github.javaparser.ParseResult;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import dev.langchain4j.data.document.Document;
+import dev.langchain4j.data.document.loader.FileSystemDocumentLoader;
+import dev.langchain4j.data.document.parser.TextDocumentParser;
+import dev.langchain4j.data.document.parser.apache.pdfbox.ApachePdfBoxDocumentParser;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.data.embedding.Embedding;
@@ -108,6 +112,39 @@ public class CodebaseIngestor {
 
     public int getTotalChunks() {
         return totalChunks;
+    }
+
+    /**
+     * Load a spec/design document (Markdown, text, or PDF) and return its
+     * plain-text content.
+     * Supports .md, .txt for text and .pdf via Apache PDFBox.
+     *
+     * @param specPath path to the design document
+     * @return the plain-text content of the document
+     * @throws IOException if the file cannot be read or the format is unsupported
+     */
+    public String loadSpecDocument(Path specPath) throws IOException {
+        if (!Files.exists(specPath)) {
+            throw new IOException("Spec file not found: " + specPath);
+        }
+
+        String fileName = specPath.getFileName().toString().toLowerCase();
+
+        Document document;
+        if (fileName.endsWith(".pdf")) {
+            log.info("Loading PDF spec: {}", specPath);
+            document = FileSystemDocumentLoader.loadDocument(specPath, new ApachePdfBoxDocumentParser());
+        } else if (fileName.endsWith(".md") || fileName.endsWith(".txt") || fileName.endsWith(".rst")) {
+            log.info("Loading text spec: {}", specPath);
+            document = FileSystemDocumentLoader.loadDocument(specPath, new TextDocumentParser());
+        } else {
+            throw new IOException("Unsupported spec format: '" + fileName
+                    + "'. Supported: .md, .txt, .rst, .pdf");
+        }
+
+        String content = document.text();
+        log.info("Spec loaded: {} chars from {}", content.length(), specPath.getFileName());
+        return content;
     }
 
     private List<Path> collectFiles() throws IOException {

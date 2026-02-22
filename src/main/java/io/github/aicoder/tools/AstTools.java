@@ -231,6 +231,13 @@ public class AstTools {
      * Parse a Java file, apply an action, handle errors uniformly.
      */
     private String withParsedFile(String filePath, AstAction action) {
+        // AST tools only support Java files
+        if (!filePath.endsWith(".java")) {
+            return "ERROR: AST tools only support .java files. Use updateFile for "
+                    + filePath.substring(filePath.lastIndexOf('.') + 1).toUpperCase()
+                    + " files.";
+        }
+
         Path resolved = projectRoot.resolve(filePath).normalize();
         if (!resolved.startsWith(projectRoot)) {
             return "ERROR: Path traversal detected.";

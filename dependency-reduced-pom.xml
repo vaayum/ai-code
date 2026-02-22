@@ -80,6 +80,6 @@
   <properties>
     <maven.compiler.target>17</maven.compiler.target>
     <maven.compiler.source>17</maven.compiler.source>
-    <langchain4j.version>0.35.0</langchain4j.version>
+    <langchain4j.version>1.0.0-beta3</langchain4j.version>
   </properties>
 </project>
